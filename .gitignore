@@ -29,3 +29,6 @@ Thumbs.db
 
 # Temporary backup files
 backend/processing_backup.py
+
+# Local application data
+storage/

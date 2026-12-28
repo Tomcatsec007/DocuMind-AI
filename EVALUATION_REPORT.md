@@ -1,84 +1,80 @@
 # DocuMind AI — Evaluation Report
 
-## 1. Purpose
-This report summarizes functional checks performed on the DocuMind AI prototype. It records observed outcomes and does not invent extraction-accuracy, precision, recall, or throughput metrics.
+## 1. Scope and methodology
 
-## 2. Test environment
-
-| Item | Environment |
-|---|---|
-| OS | Windows 10 |
-| Python | 3.13.5 |
-| Backend | FastAPI, Uvicorn |
-| Frontend | React, Vite |
-| Database | SQLite |
-| OCR | Tesseract OCR 5.5.6 |
-| Hardware | Intel Core i5-12400, 8 GB RAM, Intel UHD Graphics 730 |
-| Backend URL | `http://127.0.0.1:8001` |
-| Frontend URL | `http://localhost:5173/` |
-
-The current parser- and OCR-based implementation does not require a GPU.
-
-## 3. Functional test results
-
-| ID | Area | Test | Observed result |
-|---|---|---|---|
-| T01 | CSV | Extract fields from CSV invoice samples | Passed |
-| T02 | Excel | Exercise spreadsheet extraction | Tested during development |
-| T03 | Digital PDF | Extract invoice information from digital PDF | Tested during development |
-| T04 | Image OCR | Extract information from PNG image | Passed |
-| T05 | Scanned PDF OCR | Process scanned PDF through OCR | Passed |
-| T06 | Financial validation | Validate consistent invoice totals | Passed for tested samples |
-| T07 | Financial validation | Validate intentionally inconsistent invoice | Correctly reported validation failure |
-| T08 | Missing data | Process CSV with missing subtotal | Validation failure returned without HTTP 500 |
-| T09 | Duplicate detection | Match normalized supplier names, including Ltd/Limited variation | Passed |
-| T10 | Upload/persistence | Upload CSV invoices and verify database records | Passed |
-| T11 | Search | Search using invoice number, supplier, and customer | Passed for tested record |
-| T12 | Correction | Correct subtotal and revalidate invoice | Passed; corrected test invoice validated |
-| T13 | Review API | Save duplicate-review decision | Passed |
-| T14 | Review history | Retrieve saved review decision | Passed |
-| T15 | Frontend build | Run `npm run build` | Passed |
-| T16 | Frontend workflows | Verify dashboard, upload, correction, search, and review workflows | User confirmed these workflows work correctly |
-
-### Example correction check
-A test invoice was corrected to subtotal 1000, tax 150, and total 1150 BDT. The validator returned a passed result for this corrected test record.
-
-### Example duplicate normalization check
-The duplicate detector matched the same invoice number and supplier when one supplier name used “Limited” and the other used “Ltd”. This demonstrates the tested normalization case, not comprehensive duplicate-detection accuracy.
-
-## 4. Production build
-The frontend production build completed successfully using:
+This report records reproducible tests against the synthetic sample invoices included in `test_samples/`. It is an assessment prototype evaluation, not a production benchmark. The labeled benchmark is defined in `evaluation/labeled_invoices.json` and can be rerun with:
 
 ```powershell
-npm run build
+python evaluation/run_benchmark.py
 ```
 
-The verified output included Vite transforming 17 modules and generating the `dist/index.html`, CSS, and JavaScript assets with a successful build result.
+The script writes `evaluation/benchmark_results.json` with per-file processing time, extraction method, exact-match fields, success/failure rate and limitations. The sample set contains three CSV invoices, one XLSX workbook, one digital PDF and one OCR image. The benchmark compares eight labeled invoice fields per file (48 field comparisons total).
 
-## 5. What the tests demonstrate
-The tested prototype can ingest and persist supported test documents, extract invoice information from tested structured and OCR-based samples, validate arithmetic and required fields, flag tested duplicate cases, support manual correction and revalidation, save/retrieve duplicate-review decisions, and provide frontend workflows for upload, results, search, and review.
+## 2. Measured sample benchmark
 
-These are functional observations from a limited development test set, not a statistically representative accuracy evaluation.
+Latest recorded run in the development execution environment:
 
-## 6. Known limitations and risks
-1. Rule-based parsing may not generalize to every supplier invoice layout.
-2. OCR quality can decline with blurry, skewed, low-resolution, or noisy scans.
-3. The current version does not implement LLM-based invoice extraction.
-4. Do not claim embedding-based semantic search or vector database functionality unless separately implemented and verified.
-5. Duplicate detection may produce false positives or miss differently formatted records.
-6. Ambiguous or inconsistent financial documents require human verification.
-7. Review decisions are stored as a per-document record that can be updated; this is not an immutable audit trail.
-8. Authentication, authorization, secure deployment, malware scanning, audit logging, and monitoring require further work.
+| Metric | Measured result |
+|---|---:|
+| Labeled documents | 6 |
+| Documents processed | 6 / 6 |
+| Document success rate | 100% (6/6) |
+| Document failure rate | 0% (0/6) |
+| Field exact-match accuracy | 100% (48/48) |
+| Mean processing time | 0.090 seconds/document |
+| Tesseract version | 5.5.0 |
+| Extraction methods | 3 CSV parser, 1 Excel parser, 2 deterministic fallback (PDF/image) |
 
-## 7. Future improvements
-- Evaluate on a larger labeled invoice dataset covering multiple vendors and layouts.
-- Measure field-level extraction accuracy and OCR quality on a held-out test set.
-- Add confidence scores and field-level provenance.
-- Improve layout-aware extraction and support additional invoice formats.
-- Consider optional LLM-assisted extraction with schema validation and human verification.
-- Add an immutable audit trail for review and correction events.
-- Expand automated API, integration, and frontend tests.
-- Add authentication, access controls, and production deployment safeguards.
+The measured result is in `evaluation/benchmark_results.json`. Timing was recorded in the environment running the benchmark and should not be interpreted as the user's Windows-machine performance or a production throughput guarantee. The local Ollama model was not running during this benchmark; PDF/image rows used the documented deterministic fallback. Thus, these numbers evaluate the fixture parser/OCR path, not LLM extraction quality.
 
-## 8. Conclusion
-The prototype demonstrates an end-to-end invoice workflow covering document upload, format-specific extraction, OCR, financial validation, duplicate flagging, manual correction, search, and duplicate-review decisions. The observed functional tests and successful frontend production build provide evidence of working prototype behavior. Broader accuracy and production-readiness claims require additional datasets, measurements, and security work.
+## 3. Automated tests
+
+Command:
+
+```powershell
+pytest -q
+```
+
+Latest result: **19 passed**.
+
+Coverage includes:
+- CSV field extraction and missing-value handling.
+- Multiple line-item rows for a single CSV invoice.
+- XLSX extraction and multi-worksheet line-item aggregation.
+- Digital PDF extraction and corrupt-PDF error handling.
+- Financial total mismatch detection.
+- Corrupt workbook handling.
+- Local model output defaults and null handling for missing fields.
+- API upload, synchronous processing, result retrieval, keyword and mocked-embedding semantic search, processing event retrieval, manual correction/revalidation, duplicate detection/review and corrupt-file failure handling.
+- Image and scanned-PDF OCR when Tesseract is installed (tests skip automatically if the executable is unavailable).
+
+## 4. Failure and validation behavior
+
+- Empty uploads are rejected.
+- Unsupported file extensions are rejected.
+- Each uploaded file is limited to 20 MB.
+- Corrupt/empty spreadsheet and invalid PDF input return explicit processing errors.
+- Missing invoice fields remain null and are surfaced by financial validation.
+- A total that does not equal subtotal plus tax is rejected by validation.
+- Multiple invoice numbers in one CSV/workbook are rejected instead of being silently merged.
+- OCR errors and local model unavailability are surfaced in processing event metadata; deterministic parser fallback remains available for PDF/image extraction.
+
+## 5. Local AI evaluation status
+
+Local Ollama extraction is implemented but was not evaluated with a running local model in this benchmark. To test it, install Ollama, pull `qwen2.5:1.5b`, configure `.env`, and process a PDF/image fixture. Local semantic search requires `nomic-embed-text`. When Ollama is unavailable, the app records `rules_fallback` for extraction and semantic search returns HTTP 503. No local model accuracy claim is made in this report.
+
+## 6. Known gaps and limitations
+
+- Six synthetic documents are too few to establish robust generalization or statistical confidence.
+- The benchmark does not test a 1,000-page corpus, concurrent load, throughput under sustained load, or large batch behavior.
+- Arbitrary invoice layouts and poor-quality scans may require manual correction or parser tuning. The deterministic PDF parser currently recognizes a limited labeled layout and may not extract every line item from arbitrary PDFs.
+- The data model supports one invoice per uploaded document; files containing multiple distinct invoice numbers are rejected.
+- `.xls` support depends on the `xlrd` package installed from `requirements.txt`; the provided benchmark fixture is `.xlsx`.
+- Semantic embeddings are generated at query time for up to 500 recent invoices; a production system should persist vectors and use a vector index.
+- FastAPI background tasks are not durable across process restarts and are not a distributed job queue.
+- Authentication, role-based access, malware scanning, encrypted storage, rate limiting and production monitoring are not implemented.
+- The frontend production build must be verified on the target Windows machine with `npm ci` and `npm run build`; this execution environment did not complete npm dependency installation, so no frontend build-success claim is made here.
+
+## 7. Conclusion
+
+The tested prototype demonstrates multi-format invoice ingestion, structured extraction, OCR, financial validation, duplicate review, persistence, API workflows, keyword search and an optional local semantic-search integration. The results establish functionality on the included synthetic fixtures only. Production readiness and the assessment's large-scale performance expectations require a larger representative labeled dataset, load testing, durable job workers and security controls.

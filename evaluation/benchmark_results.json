@@ -1,0 +1,65 @@
+{
+  "dataset_size": 6,
+  "documents_processed": 6,
+  "document_success_rate": 1.0,
+  "document_failure_rate": 0.0,
+  "field_exact_match_accuracy": 1.0,
+  "fields_correct": 48,
+  "fields_total": 48,
+  "average_processing_seconds": 0.088,
+  "processing_methods": {
+    "csv_parser": 3,
+    "excel_parser": 1,
+    "rules_fallback": 2
+  },
+  "results": [
+    {
+      "file": "test_samples/invoice_1001.csv",
+      "status": "processed",
+      "field_accuracy": 1.0,
+      "seconds": 0.003,
+      "method": "csv_parser"
+    },
+    {
+      "file": "test_samples/invoice_1002.csv",
+      "status": "processed",
+      "field_accuracy": 1.0,
+      "seconds": 0.001,
+      "method": "csv_parser"
+    },
+    {
+      "file": "test_samples/invoice_1003.csv",
+      "status": "processed",
+      "field_accuracy": 1.0,
+      "seconds": 0.001,
+      "method": "csv_parser"
+    },
+    {
+      "file": "test_samples/invoice_2001.xlsx",
+      "status": "processed",
+      "field_accuracy": 1.0,
+      "seconds": 0.137,
+      "method": "excel_parser"
+    },
+    {
+      "file": "test_samples/invoice_3001.pdf",
+      "status": "processed",
+      "field_accuracy": 1.0,
+      "seconds": 0.117,
+      "method": "rules_fallback"
+    },
+    {
+      "file": "test_samples/invoice_4001.png",
+      "status": "processed",
+      "field_accuracy": 1.0,
+      "seconds": 0.27,
+      "method": "rules_fallback"
+    }
+  ],
+  "limitations": [
+    "Small project-provided labeled sample; not statistically representative.",
+    "OCR score depends on the installed Tesseract version and machine.",
+    "No 1,000-page throughput or concurrency claim is made.",
+    "Local Ollama model is optional; rules fallback is recorded when Ollama is unavailable."
+  ]
+}

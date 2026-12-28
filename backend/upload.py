@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy.orm import Session, joinedload
 
 from backend.database import get_db
-from backend.models import Document
+from backend.models import Document, ProcessingEvent
 
 
 router = APIRouter()
@@ -49,6 +49,7 @@ def serialize_document(document):
         "file_type": document.file_type,
         "file_size_bytes": document.file_size,
         "status": document.status,
+        "processing_error": document.processing_error,
         "uploaded_at": document.uploaded_at.isoformat(),
 
         # Invoice validation information
@@ -142,6 +143,9 @@ async def upload_documents(
 
                     destination.write(chunk)
 
+            if total_size == 0:
+                raise HTTPException(status_code=400, detail=f"{safe_filename} is empty.")
+
             # Create database record
             document = Document(
                 document_id=document_id,
@@ -153,6 +157,11 @@ async def upload_documents(
             )
 
             db.add(document)
+            db.flush()
+            db.add(ProcessingEvent(
+                document_id=document_id, event_type="uploaded",
+                message=f"Uploaded {safe_filename} ({total_size} bytes)."
+            ))
             db.commit()
             db.refresh(document)
 

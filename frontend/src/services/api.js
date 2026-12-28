@@ -130,3 +130,11 @@ export async function getReviewHistory() {
 
   return result
 }
+
+export async function semanticSearchInvoices(query, limit = 10) {
+  const params = new URLSearchParams({ query: query.trim(), limit: String(limit) })
+  const response = await fetch(`${API_BASE_URL}/invoices/search/semantic?${params.toString()}`)
+  const result = await response.json()
+  if (!response.ok) throw new Error(result.detail || 'Semantic search is unavailable. Start the local Ollama embedding model.')
+  return result
+}

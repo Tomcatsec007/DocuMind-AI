@@ -6,6 +6,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    Text,
     JSON,
     Numeric,
     String
@@ -64,6 +65,10 @@ class Document(Base):
     )
 
     # Relationship with extracted invoice information
+    extracted_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    processing_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     invoice: Mapped["Invoice | None"] = relationship(
         back_populates="document",
         uselist=False
@@ -165,6 +170,8 @@ class Invoice(Base):
         nullable=True
     )
 
+    extraction_method: Mapped[str] = mapped_column(String(40), default="rules", nullable=False)
+
     extracted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -175,3 +182,14 @@ class Invoice(Base):
     document: Mapped["Document"] = relationship(
         back_populates="invoice"
     )
+
+
+class ProcessingEvent(Base):
+    __tablename__ = "processing_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    document_id: Mapped[str] = mapped_column(String(100), ForeignKey("documents.document_id"), index=True, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    details: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)

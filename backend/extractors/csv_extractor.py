@@ -1,138 +1,78 @@
-
+"""CSV invoice parser supporting one invoice with multiple line-item rows."""
 from pathlib import Path
-
 import pandas as pd
 
 
 def clean_value(value):
-    """Convert empty or NaN values into None."""
-
     if pd.isna(value):
         return None
-
     if isinstance(value, str):
         value = value.strip()
-
-        if not value:
-            return None
-
+        return value or None
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
     return value
 
 
 def clean_number(value):
-    """
-    Safely convert a numeric value.
-
-    Missing or invalid values return None so that
-    financial validation can identify the missing data.
-    """
-
     value = clean_value(value)
-
     if value is None:
         return None
-
     try:
-        return float(value)
+        return float(str(value).replace(",", ""))
     except (ValueError, TypeError):
         return None
 
 
 def extract_csv(file_path: str) -> dict:
-    """
-    Extract invoice information from a CSV file.
-
-    Supports one invoice record per CSV file.
-    Missing fields are returned as None instead of
-    causing KeyError exceptions.
-    """
-
     path = Path(file_path)
-
-    # Check whether the file exists.
     if not path.is_file():
-        raise FileNotFoundError(
-            f"File not found: {file_path}"
-        )
-
-    # Read CSV file.
+        raise FileNotFoundError(f"File not found: {file_path}")
     try:
-        dataframe = pd.read_csv(path)
-    except pd.errors.EmptyDataError:
-        raise ValueError(
-            "CSV file is empty or contains no columns."
-        )
-    except pd.errors.ParserError as error:
-        raise ValueError(
-            f"Unable to parse CSV file: {error}"
-        )
+        frame = pd.read_csv(path, encoding="utf-8-sig")
+    except pd.errors.EmptyDataError as exc:
+        raise ValueError("CSV file is empty or contains no columns.") from exc
+    except pd.errors.ParserError as exc:
+        raise ValueError(f"Unable to parse CSV file: {exc}") from exc
+    except UnicodeDecodeError:
+        try:
+            frame = pd.read_csv(path, encoding="latin-1")
+        except Exception as exc:
+            raise ValueError(f"Unable to decode CSV file: {exc}") from exc
+    if frame.empty:
+        raise ValueError("CSV file contains no invoice records.")
+    frame.columns = frame.columns.astype(str).str.strip().str.lower()
+    if frame.columns.duplicated().any():
+        raise ValueError("CSV contains duplicate column names.")
 
-    # Check whether the CSV contains data.
-    if dataframe.empty:
-        raise ValueError(
-            "CSV file contains no invoice records."
-        )
+    def get(row, name):
+        return clean_value(row.get(name)) if name in frame.columns else None
 
-    # Normalize column names.
-    dataframe.columns = (
-        dataframe.columns
-        .astype(str)
-        .str.strip()
-        .str.lower()
-    )
+    # A single document may contain multiple line rows, but not multiple invoices.
+    invoice_numbers = {str(clean_value(v)) for v in frame.get("invoice_number", pd.Series(dtype=object)).dropna() if str(clean_value(v)).strip()}
+    if len(invoice_numbers) > 1:
+        raise ValueError("CSV contains multiple invoice numbers. Upload each invoice as a separate document.")
 
-    # Reject duplicate column names.
-    if dataframe.columns.duplicated().any():
-        raise ValueError(
-            "CSV contains duplicate column names."
-        )
-
-    # Currently support one invoice per CSV file.
-    if len(dataframe) != 1:
-        raise ValueError(
-            "Expected exactly one invoice record in the CSV file."
-        )
-
-    row = dataframe.iloc[0]
-
-    # Safely retrieve a field.
-    def get_field(field_name):
-        if field_name not in dataframe.columns:
-            return None
-
-        return clean_value(row.get(field_name))
-
-    # Extract line-item information.
-    description = get_field("description")
-    quantity = clean_number(get_field("quantity"))
-    unit_price = clean_number(get_field("unit_price"))
+    first = frame.iloc[0]
+    header_fields = ["invoice_number", "invoice_date", "supplier", "customer", "subtotal", "tax", "total", "currency"]
+    invoice = {key: get(first, key) for key in header_fields}
+    for key in header_fields:
+        if invoice[key] is None and key in frame.columns:
+            for value in frame[key].tolist()[1:]:
+                value = clean_value(value)
+                if value is not None:
+                    invoice[key] = value
+                    break
+    for key in ("subtotal", "tax", "total"):
+        invoice[key] = clean_number(invoice[key])
 
     line_items = []
-
-    if (
-        description is not None
-        or quantity is not None
-        or unit_price is not None
-    ):
-        line_items.append({
-            "description": description,
-            "quantity": quantity,
-            "unit_price": unit_price
-        })
-
-    # Build invoice information.
-    invoice = {
-        "invoice_number": get_field("invoice_number"),
-        "invoice_date": get_field("invoice_date"),
-        "supplier": get_field("supplier"),
-        "customer": get_field("customer"),
-
-        "subtotal": clean_number(get_field("subtotal")),
-        "tax": clean_number(get_field("tax")),
-        "total": clean_number(get_field("total")),
-
-        "currency": get_field("currency"),
-        "line_items": line_items
-    }
-
+    if "description" in frame.columns or "quantity" in frame.columns or "unit_price" in frame.columns:
+        for _, row in frame.iterrows():
+            description = get(row, "description")
+            quantity = clean_number(get(row, "quantity"))
+            unit_price = clean_number(get(row, "unit_price"))
+            if any(value is not None for value in (description, quantity, unit_price)):
+                line_items.append({"description": description, "quantity": quantity, "unit_price": unit_price})
+    invoice["line_items"] = line_items
     return invoice

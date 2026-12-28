@@ -8,9 +8,11 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from backend.database import get_db, SessionLocal
-from backend.models import Document, Invoice
+from backend.models import Document, Invoice, ProcessingEvent
 
 from backend.extractors.csv_extractor import extract_csv
+from backend.ai.extraction import extract_invoice as extract_invoice_ai
+from backend.ai.local_ollama import embed_text
 from backend.extractors.excel_extractor import extract_excel
 from backend.extractors.pdf_extractor import extract_pdf
 from backend.extractors.pdf_invoice_parser import parse_pdf_invoice
@@ -84,7 +86,7 @@ def process_document_logic(
     file_type = document.file_type.lower().lstrip(".")
 
     supported_types = [
-        "csv", "xlsx", "pdf",
+        "csv", "xlsx", "xls", "pdf",
         "jpg", "jpeg", "png", "tif", "tiff"
     ]
 
@@ -100,35 +102,35 @@ def process_document_logic(
     # Extract invoice information
     # --------------------------------------
 
+    extracted_text = ""
+    extraction_method = "structured_parser"
+    extraction_warning = None
+
     if file_type == "csv":
-
         invoice_data = extract_csv(str(file_path))
-
-    elif file_type == "xlsx":
-
+        extracted_text = file_path.read_text(encoding="utf-8-sig", errors="replace")
+    elif file_type in {"xlsx", "xls"}:
         invoice_data = extract_excel(str(file_path))
-
+        extraction_warning = invoice_data.pop("_source_metadata", None)
+        extracted_text = str(invoice_data)
     elif file_type == "pdf":
-
-        try:
-            pdf_result = extract_pdf(str(file_path))
-            pdf_text = pdf_result["full_text"]
-
-        except ValueError:
-            ocr_result = extract_scanned_pdf_text(
-                str(file_path)
-            )
-            pdf_text = ocr_result["full_text"]
-
-        invoice_data = parse_pdf_invoice(pdf_text)
-
+        # Page-by-page extraction keeps digital text and OCRs scanned pages in
+        # the same mixed PDF instead of failing the entire document.
+        pdf_result = extract_scanned_pdf_text(str(file_path))
+        extracted_text = pdf_result["full_text"]
+        invoice_data, extraction_method, extraction_warning = extract_invoice_ai(extracted_text)
     else:
-
         image_result = extract_image_text(str(file_path))
+        extracted_text = image_result["full_text"]
+        invoice_data, extraction_method, extraction_warning = extract_invoice_ai(extracted_text)
 
-        invoice_data = parse_pdf_invoice(
-            image_result["full_text"]
-        )
+    document.extracted_text = extracted_text
+    document.processing_error = None
+    db.add(ProcessingEvent(
+        document_id=document_id, event_type="extraction_completed",
+        message=f"Extraction completed using {extraction_method}.",
+        details={"file_type": file_type, "text_characters": len(extracted_text), "fallback_warning": extraction_warning}
+    ))
 
     # --------------------------------------
     # Financial validation
@@ -185,6 +187,7 @@ def process_document_logic(
         total=invoice_data.get("total"),
         currency=invoice_data.get("currency"),
         line_items=invoice_data.get("line_items"),
+        extraction_method=extraction_method,
 
         validation_status=final_status,
         validation_errors=validation_result["errors"],
@@ -196,6 +199,12 @@ def process_document_logic(
 
     db.add(new_invoice)
     document.status = "processed"
+    document.processing_error = None
+    db.add(ProcessingEvent(
+        document_id=document_id, event_type="validation_completed",
+        message=f"Validation completed with status {final_status}.",
+        details={"errors": validation_result["errors"], "warnings": validation_result["warnings"], "duplicate": duplicate_result["is_duplicate"]}
+    ))
 
     db.commit()
     db.refresh(new_invoice)
@@ -286,6 +295,8 @@ def process_document_background(document_id: str):
 
         if document is not None:
             document.status = "failed"
+            document.processing_error = str(error)[:2000]
+            db.add(ProcessingEvent(document_id=document_id, event_type="processing_failed", message=str(error)[:2000]))
             db.commit()
 
         print(
@@ -335,6 +346,8 @@ def process_document(
 
     try:
         document.status = "processing"
+        document.processing_error = None
+        db.add(ProcessingEvent(document_id=document_id, event_type="processing_started", message="Synchronous processing started."))
         db.commit()
 
         return process_document_logic(document_id, db)
@@ -349,6 +362,8 @@ def process_document(
 
         if document is not None:
             document.status = "failed"
+            document.processing_error = str(error)[:2000]
+            db.add(ProcessingEvent(document_id=document_id, event_type="processing_failed", message=str(error)[:2000]))
             db.commit()
 
         raise HTTPException(
@@ -410,6 +425,8 @@ def process_document_async(
 
     # Mark document as processing before scheduling task
     document.status = "processing"
+    document.processing_error = None
+    db.add(ProcessingEvent(document_id=document_id, event_type="processing_started", message="Background processing scheduled."))
     db.commit()
 
     # Schedule background task
@@ -486,6 +503,8 @@ def retry_document_processing(
 
     # Mark it as processing before scheduling the background task.
     document.status = "processing"
+    document.processing_error = None
+    db.add(ProcessingEvent(document_id=document_id, event_type="retry_started", message="Retry processing scheduled."))
 
     try:
         db.commit()
@@ -540,6 +559,7 @@ def get_document_result(
             "file_type": document.file_type,
             "file_size": document.file_size,
             "processing_status": document.status,
+            "processing_error": document.processing_error,
             "uploaded_at": document.uploaded_at
         },
         "invoice": None
@@ -602,6 +622,7 @@ def get_document_result(
             ),
             "currency": invoice.currency,
             "line_items": invoice.line_items,
+            "extraction_method": invoice.extraction_method,
             "validation": {
                 "status": invoice.validation_status,
                 "errors": invoice.validation_errors,
@@ -674,6 +695,56 @@ def search_invoices(
             for invoice in invoices
         ]
     }
+
+
+# ==========================================
+# 8.1. SEMANTIC SEARCH (LOCAL OLLAMA EMBEDDINGS)
+# ==========================================
+
+@router.get("/invoices/search/semantic")
+def semantic_search_invoices(
+    query: str, limit: int = 10, db: Session = Depends(get_db)
+):
+    """Semantic search powered by a local Ollama embedding model.
+
+    This endpoint deliberately returns 503 when Ollama is unavailable; it
+    does not silently label keyword matching as semantic search.
+    """
+    if not query.strip():
+        raise HTTPException(status_code=400, detail="Search query cannot be empty.")
+    if limit < 1 or limit > 50:
+        raise HTTPException(status_code=400, detail="Limit must be between 1 and 50.")
+    try:
+        query_vector = embed_text(query)
+        invoices = db.query(Invoice).order_by(Invoice.id.desc()).limit(500).all()
+        scored = []
+        import math
+        for invoice in invoices:
+            document = db.query(Document).filter(Document.document_id == invoice.document_id).first()
+            content = (document.extracted_text if document else None) or " ".join(str(v or "") for v in [invoice.invoice_number, invoice.supplier, invoice.customer, invoice.currency, invoice.line_items])
+            if not content.strip():
+                continue
+            vector = embed_text(content[:8000])
+            if len(vector) != len(query_vector):
+                continue
+            dot = sum(a*b for a, b in zip(query_vector, vector))
+            norm_a = math.sqrt(sum(a*a for a in query_vector))
+            norm_b = math.sqrt(sum(b*b for b in vector))
+            score = dot / (norm_a * norm_b) if norm_a and norm_b else 0.0
+            scored.append((score, invoice))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return {"query": query, "search_type": "local_embedding_semantic", "model": "Ollama configured embedding model", "total_results": min(limit, len(scored)), "results": [{"document_id": inv.document_id, "invoice_number": inv.invoice_number, "supplier": inv.supplier, "customer": inv.customer, "total": float(inv.total) if inv.total is not None else None, "currency": inv.currency, "validation_status": inv.validation_status, "similarity": round(score, 4)} for score, inv in scored[:limit]]}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Local semantic search unavailable. Start Ollama and pull the configured embedding model. Details: {exc}") from exc
+
+
+@router.get("/documents/{document_id}/events")
+def get_document_events(document_id: str, db: Session = Depends(get_db)):
+    document = db.query(Document).filter(Document.document_id == document_id).first()
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    events = db.query(ProcessingEvent).filter(ProcessingEvent.document_id == document_id).order_by(ProcessingEvent.created_at.asc()).all()
+    return {"document_id": document_id, "events": [{"event_type": e.event_type, "message": e.message, "details": e.details, "created_at": e.created_at.isoformat()} for e in events]}
 
 
 # ==========================================
@@ -786,6 +857,7 @@ def correct_invoice(
         else:
             invoice.validation_status = "passed"
 
+        db.add(ProcessingEvent(document_id=document_id, event_type="invoice_corrected", message="Invoice fields corrected and revalidated.", details={"updated_fields": list(updates.keys()), "validation_status": invoice.validation_status}))
         db.commit()
         db.refresh(invoice)
 

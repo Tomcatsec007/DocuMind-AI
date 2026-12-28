@@ -9,6 +9,7 @@ import {
   retryDocument,
   correctInvoice,
   searchInvoices,
+  semanticSearchInvoices,
   saveReviewDecision,
   getReviewHistory,
 } from './services/api'
@@ -43,6 +44,7 @@ function App() {
   const [searchLoading, setSearchLoading] = useState(false)
   const [searchError, setSearchError] = useState('')
   const [searchPerformed, setSearchPerformed] = useState(false)
+  const [searchMode, setSearchMode] = useState('keyword')
     // Manual invoice review states.
     const [reviewHistory, setReviewHistory] = useState([])
     const [reviewLoading, setReviewLoading] = useState(false)
@@ -417,7 +419,9 @@ function App() {
       setSearchLoading(true)
       setSearchError('')
       setSearchPerformed(true)
-      const result = await searchInvoices(query, 20)
+      const result = searchMode === 'semantic'
+        ? await semanticSearchInvoices(query, 20)
+        : await searchInvoices(query, 20)
       setSearchResults(result.results || [])
     } catch (err) {
       console.error('Invoice search error:', err)
@@ -585,10 +589,14 @@ function App() {
             <div className="section-heading">
               <div>
                 <h2>Find an Invoice</h2>
-                <p>Search by invoice number, supplier, or customer name.</p>
+                <p>Search by exact invoice details or semantic similarity using your local embedding model.</p>
               </div>
             </div>
 
+            <div className="search-mode-controls" style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+              <button type="button" className={searchMode === 'keyword' ? 'primary-button' : 'secondary-button'} onClick={() => setSearchMode('keyword')}>Keyword Search</button>
+              <button type="button" className={searchMode === 'semantic' ? 'primary-button' : 'secondary-button'} onClick={() => setSearchMode('semantic')}>Local Semantic Search</button>
+            </div>
             <form onSubmit={handleInvoiceSearch} className="invoice-search-form">
               <input
                 type="text"
@@ -598,7 +606,7 @@ function App() {
                 aria-label="Search invoice number, supplier, or customer"
               />
               <button className="primary-button" type="submit" disabled={searchLoading}>
-                {searchLoading ? 'Searching...' : 'Search Invoices'}
+                {searchLoading ? 'Searching...' : searchMode === 'semantic' ? 'Search Semantically' : 'Search Invoices'}
               </button>
             </form>
 
