@@ -1,0 +1,956 @@
+
+from pathlib import Path
+from typing import Optional
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import or_
+from sqlalchemy.orm import Session
+
+from backend.database import get_db, SessionLocal
+from backend.models import Document, Invoice
+
+from backend.extractors.csv_extractor import extract_csv
+from backend.extractors.excel_extractor import extract_excel
+from backend.extractors.pdf_extractor import extract_pdf
+from backend.extractors.pdf_invoice_parser import parse_pdf_invoice
+from backend.extractors.ocr_extractor import (
+    extract_image_text,
+    extract_scanned_pdf_text
+)
+from sqlalchemy import or_, text
+from datetime import datetime, timezone
+from backend.validators.financial_validator import validate_invoice
+from backend.validators.duplicate_validator import check_duplicate_invoice
+
+
+# ==========================================
+# 1. API CONFIGURATION
+# ==========================================
+
+router = APIRouter(tags=["Document Processing"])
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+UPLOAD_DIR = BASE_DIR / "storage" / "uploads"
+
+
+# ==========================================
+# 2. INVOICE CORRECTION MODEL
+# ==========================================
+
+class InvoiceCorrection(BaseModel):
+    invoice_number: Optional[str] = None
+    invoice_date: Optional[str] = None
+    supplier: Optional[str] = None
+    customer: Optional[str] = None
+
+    subtotal: Optional[float] = Field(default=None, ge=0)
+    tax: Optional[float] = Field(default=None, ge=0)
+    total: Optional[float] = Field(default=None, ge=0)
+
+    currency: Optional[str] = None
+    line_items: Optional[list[dict]] = None
+
+
+# ==========================================
+# 3. SHARED DOCUMENT PROCESSING LOGIC
+# ==========================================
+
+def process_document_logic(
+    document_id: str,
+    db: Session
+):
+    """
+    Extract, validate and store an invoice.
+
+    This function is shared by synchronous and
+    background processing endpoints.
+    """
+
+    document = db.query(Document).filter(
+        Document.document_id == document_id
+    ).first()
+
+    if document is None:
+        raise ValueError("Document not found.")
+
+    existing_invoice = db.query(Invoice).filter(
+        Invoice.document_id == document_id
+    ).first()
+
+    if existing_invoice:
+        raise ValueError("This document has already been processed.")
+
+    file_type = document.file_type.lower().lstrip(".")
+
+    supported_types = [
+        "csv", "xlsx", "pdf",
+        "jpg", "jpeg", "png", "tif", "tiff"
+    ]
+
+    if file_type not in supported_types:
+        raise ValueError("Unsupported document format.")
+
+    file_path = UPLOAD_DIR / document.stored_filename
+
+    if not file_path.exists():
+        raise ValueError("Uploaded file could not be found.")
+
+    # --------------------------------------
+    # Extract invoice information
+    # --------------------------------------
+
+    if file_type == "csv":
+
+        invoice_data = extract_csv(str(file_path))
+
+    elif file_type == "xlsx":
+
+        invoice_data = extract_excel(str(file_path))
+
+    elif file_type == "pdf":
+
+        try:
+            pdf_result = extract_pdf(str(file_path))
+            pdf_text = pdf_result["full_text"]
+
+        except ValueError:
+            ocr_result = extract_scanned_pdf_text(
+                str(file_path)
+            )
+            pdf_text = ocr_result["full_text"]
+
+        invoice_data = parse_pdf_invoice(pdf_text)
+
+    else:
+
+        image_result = extract_image_text(str(file_path))
+
+        invoice_data = parse_pdf_invoice(
+            image_result["full_text"]
+        )
+
+    # --------------------------------------
+    # Financial validation
+    # --------------------------------------
+
+    validation_result = validate_invoice(invoice_data)
+
+    # --------------------------------------
+    # Duplicate detection
+    # --------------------------------------
+
+    existing_invoices = db.query(Invoice).filter(
+    Invoice.document_id != document_id
+    ).all()
+
+    previous_invoice_data = [
+        {
+            "document_id": item.document_id,
+            "invoice_number": item.invoice_number,
+            "supplier": item.supplier
+        }
+        for item in existing_invoices
+    ]
+
+    duplicate_result = check_duplicate_invoice(
+        invoice_data,
+        previous_invoice_data
+    )
+
+    if validation_result["errors"]:
+        final_status = "failed"
+
+    elif (
+        validation_result["warnings"]
+        or duplicate_result["is_duplicate"]
+    ):
+        final_status = "review_required"
+
+    else:
+        final_status = "passed"
+
+    # --------------------------------------
+    # Store invoice in database
+    # --------------------------------------
+
+    new_invoice = Invoice(
+        document_id=document.document_id,
+        invoice_number=invoice_data.get("invoice_number"),
+        invoice_date=invoice_data.get("invoice_date"),
+        supplier=invoice_data.get("supplier"),
+        customer=invoice_data.get("customer"),
+        subtotal=invoice_data.get("subtotal"),
+        tax=invoice_data.get("tax"),
+        total=invoice_data.get("total"),
+        currency=invoice_data.get("currency"),
+        line_items=invoice_data.get("line_items"),
+
+        validation_status=final_status,
+        validation_errors=validation_result["errors"],
+        validation_warnings=validation_result["warnings"],
+
+        is_duplicate=duplicate_result["is_duplicate"],
+        duplicate_of=duplicate_result["duplicate_of"]
+    )
+
+    db.add(new_invoice)
+    document.status = "processed"
+
+    db.commit()
+    db.refresh(new_invoice)
+
+    return {
+        "message": "Document processed successfully.",
+        "document_id": document.document_id,
+        "filename": document.filename,
+        "processing_status": document.status,
+
+        "invoice": {
+            "invoice_number": new_invoice.invoice_number,
+            "invoice_date": new_invoice.invoice_date,
+            "supplier": new_invoice.supplier,
+            "customer": new_invoice.customer,
+
+            "subtotal": (
+                float(new_invoice.subtotal)
+                if new_invoice.subtotal is not None
+                else None
+            ),
+
+            "tax": (
+                float(new_invoice.tax)
+                if new_invoice.tax is not None
+                else None
+            ),
+
+            "total": (
+                float(new_invoice.total)
+                if new_invoice.total is not None
+                else None
+            ),
+
+            "currency": new_invoice.currency,
+            "line_items": new_invoice.line_items
+        },
+
+        "validation": {
+            "status": new_invoice.validation_status,
+            "errors": new_invoice.validation_errors,
+            "warnings": new_invoice.validation_warnings
+        },
+
+        "duplicate_check": duplicate_result
+    }
+
+
+# ==========================================
+# 4. BACKGROUND TASK
+# ==========================================
+
+def process_document_background(document_id: str):
+    """
+    Process a document in the background.
+
+    A new database session is created for this task.
+    """
+
+    db = SessionLocal()
+
+    try:
+
+        document = db.query(Document).filter(
+            Document.document_id == document_id
+        ).first()
+
+        if document is None:
+            return
+
+        # Do not process an already completed document
+        existing_invoice = db.query(Invoice).filter(
+            Invoice.document_id == document_id
+        ).first()
+
+        if existing_invoice:
+            return
+
+        process_document_logic(document_id, db)
+
+    except Exception as error:
+
+        db.rollback()
+
+        document = db.query(Document).filter(
+            Document.document_id == document_id
+        ).first()
+
+        if document is not None:
+            document.status = "failed"
+            db.commit()
+
+        print(
+            f"Background processing failed for "
+            f"{document_id}: {error}"
+        )
+
+    finally:
+        db.close()
+
+
+# ==========================================
+# 5. SYNCHRONOUS PROCESSING API
+# ==========================================
+
+@router.post("/documents/{document_id}/process")
+def process_document(
+    document_id: str,
+    db: Session = Depends(get_db)
+):
+
+    document = db.query(Document).filter(
+        Document.document_id == document_id
+    ).first()
+
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found."
+        )
+
+    existing_invoice = db.query(Invoice).filter(
+        Invoice.document_id == document_id
+    ).first()
+
+    if existing_invoice:
+        raise HTTPException(
+            status_code=409,
+            detail="This document has already been processed."
+        )
+
+    if document.status == "processing":
+        raise HTTPException(
+            status_code=409,
+            detail="This document is already being processed."
+        )
+
+    try:
+        document.status = "processing"
+        db.commit()
+
+        return process_document_logic(document_id, db)
+
+    except Exception as error:
+
+        db.rollback()
+
+        document = db.query(Document).filter(
+            Document.document_id == document_id
+        ).first()
+
+        if document is not None:
+            document.status = "failed"
+            db.commit()
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Document processing failed: {str(error)}"
+        )
+
+
+# ==========================================
+# 6. ASYNCHRONOUS PROCESSING API
+# ==========================================
+
+@router.post("/documents/{document_id}/process-async")
+def process_document_async(
+    document_id: str,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db)
+):
+
+    document = db.query(Document).filter(
+        Document.document_id == document_id
+    ).first()
+
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found."
+        )
+
+    existing_invoice = db.query(Invoice).filter(
+        Invoice.document_id == document_id
+    ).first()
+
+    if existing_invoice:
+        raise HTTPException(
+            status_code=409,
+            detail="This document has already been processed."
+        )
+
+    if document.status == "processing":
+        raise HTTPException(
+            status_code=409,
+            detail="This document is already being processed."
+        )
+
+    if document.status == "processed":
+        raise HTTPException(
+            status_code=409,
+            detail="This document has already been processed."
+        )
+
+    file_path = UPLOAD_DIR / document.stored_filename
+
+    if not file_path.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="Uploaded file could not be found."
+        )
+
+    # Mark document as processing before scheduling task
+    document.status = "processing"
+    db.commit()
+
+    # Schedule background task
+    background_tasks.add_task(
+        process_document_background,
+        document_id
+    )
+
+    return {
+        "message": "Document processing started in the background.",
+        "document_id": document_id,
+        "filename": document.filename,
+        "processing_status": "processing"
+    }
+
+
+
+# ==========================================
+# 6.1. RETRY FAILED DOCUMENT PROCESSING API
+# ==========================================
+
+@router.post("/documents/{document_id}/retry")
+def retry_document_processing(
+    document_id: str,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db)
+):
+    """
+    Retry background processing for a document whose previous
+    processing attempt failed.
+    """
+
+    document = db.query(Document).filter(
+        Document.document_id == document_id
+    ).first()
+
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found."
+        )
+
+    # A retry is allowed only after a processing failure.
+    if document.status != "failed":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Only documents with status 'failed' can be retried. "
+                f"Current status: {document.status}"
+            )
+        )
+
+    # Do not create a second invoice record for the same document.
+    existing_invoice = db.query(Invoice).filter(
+        Invoice.document_id == document_id
+    ).first()
+
+    if existing_invoice is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "An invoice record already exists for this document. "
+                "Manual review or correction is required instead of retry."
+            )
+        )
+
+    file_path = UPLOAD_DIR / document.stored_filename
+
+    if not file_path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Uploaded file could not be found."
+        )
+
+    # Mark it as processing before scheduling the background task.
+    document.status = "processing"
+
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Could not update document status before retry."
+        )
+
+    background_tasks.add_task(
+        process_document_background,
+        document_id
+    )
+
+    return {
+        "message": "Document retry started in the background.",
+        "document_id": document_id,
+        "filename": document.filename,
+        "processing_status": "processing"
+    }
+
+
+
+# ==========================================
+# 7. GET DOCUMENT PROCESSING RESULTS API
+# ==========================================
+
+@router.get("/documents/{document_id}/result")
+def get_document_result(
+    document_id: str,
+    db: Session = Depends(get_db)
+):
+    document = db.query(Document).filter(
+        Document.document_id == document_id
+    ).first()
+
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found."
+        )
+
+    invoice = db.query(Invoice).filter(
+        Invoice.document_id == document_id
+    ).first()
+
+    result = {
+        "document": {
+            "document_id": document.document_id,
+            "filename": document.filename,
+            "file_type": document.file_type,
+            "file_size": document.file_size,
+            "processing_status": document.status,
+            "uploaded_at": document.uploaded_at
+        },
+        "invoice": None
+    }
+
+    if invoice is not None:
+        duplicate_details = {
+            "is_duplicate": invoice.is_duplicate,
+            "duplicate_of": invoice.duplicate_of,
+            "original_invoice": None
+        }
+
+        # Retrieve the original invoice when a duplicate is detected.
+        if invoice.is_duplicate and invoice.duplicate_of:
+            original_invoice = db.query(Invoice).filter(
+                Invoice.document_id == invoice.duplicate_of
+            ).first()
+
+            original_document = db.query(Document).filter(
+                Document.document_id == invoice.duplicate_of
+            ).first()
+
+            if original_invoice is not None:
+                duplicate_details["original_invoice"] = {
+                    "document_id": original_invoice.document_id,
+                    "filename": (
+                        original_document.filename
+                        if original_document else None
+                    ),
+                    "invoice_number": original_invoice.invoice_number,
+                    "supplier": original_invoice.supplier,
+                    "customer": original_invoice.customer,
+                    "total": (
+                        float(original_invoice.total)
+                        if original_invoice.total is not None
+                        else None
+                    ),
+                    "currency": original_invoice.currency
+                }
+
+        result["invoice"] = {
+            "invoice_number": invoice.invoice_number,
+            "invoice_date": invoice.invoice_date,
+            "supplier": invoice.supplier,
+            "customer": invoice.customer,
+            "subtotal": (
+                float(invoice.subtotal)
+                if invoice.subtotal is not None
+                else None
+            ),
+            "tax": (
+                float(invoice.tax)
+                if invoice.tax is not None
+                else None
+            ),
+            "total": (
+                float(invoice.total)
+                if invoice.total is not None
+                else None
+            ),
+            "currency": invoice.currency,
+            "line_items": invoice.line_items,
+            "validation": {
+                "status": invoice.validation_status,
+                "errors": invoice.validation_errors,
+                "warnings": invoice.validation_warnings
+            },
+            "duplicate_check": duplicate_details,
+            "extracted_at": invoice.extracted_at
+        }
+
+    return result
+
+
+# ==========================================
+# 8. INVOICE SEARCH API
+# ==========================================
+
+@router.get("/invoices/search")
+def search_invoices(
+    query: str,
+    limit: int = 20,
+    db: Session = Depends(get_db)
+):
+
+    if not query.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Search query cannot be empty."
+        )
+
+    if limit < 1 or limit > 100:
+        raise HTTPException(
+            status_code=400,
+            detail="Limit must be between 1 and 100."
+        )
+
+    search_term = f"%{query.strip()}%"
+
+    invoices = db.query(Invoice).filter(
+        or_(
+            Invoice.invoice_number.ilike(search_term),
+            Invoice.supplier.ilike(search_term),
+            Invoice.customer.ilike(search_term)
+        )
+    ).order_by(
+        Invoice.id.desc()
+    ).limit(limit).all()
+
+    return {
+        "query": query,
+        "total_results": len(invoices),
+
+        "results": [
+            {
+                "document_id": invoice.document_id,
+                "invoice_number": invoice.invoice_number,
+                "invoice_date": invoice.invoice_date,
+                "supplier": invoice.supplier,
+                "customer": invoice.customer,
+
+                "total": (
+                    float(invoice.total)
+                    if invoice.total is not None
+                    else None
+                ),
+
+                "currency": invoice.currency,
+                "validation_status": invoice.validation_status,
+                "is_duplicate": invoice.is_duplicate
+            }
+            for invoice in invoices
+        ]
+    }
+
+
+# ==========================================
+# 9. MANUAL INVOICE CORRECTION API
+# ==========================================
+
+@router.patch("/invoices/{document_id}/correct")
+def correct_invoice(
+    document_id: str,
+    correction: InvoiceCorrection,
+    db: Session = Depends(get_db)
+):
+
+    document = db.query(Document).filter(
+        Document.document_id == document_id
+    ).first()
+
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found."
+        )
+
+    invoice = db.query(Invoice).filter(
+        Invoice.document_id == document_id
+    ).first()
+
+    if invoice is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Invoice has not been processed yet."
+        )
+
+    updates = correction.model_dump(exclude_unset=True)
+
+    if not updates:
+        raise HTTPException(
+            status_code=400,
+            detail="No correction fields were provided."
+        )
+
+    try:
+
+        for field, value in updates.items():
+            setattr(invoice, field, value)
+
+        invoice_data = {
+            "invoice_number": invoice.invoice_number,
+            "invoice_date": invoice.invoice_date,
+            "supplier": invoice.supplier,
+            "customer": invoice.customer,
+
+            "subtotal": (
+                float(invoice.subtotal)
+                if invoice.subtotal is not None
+                else None
+            ),
+
+            "tax": (
+                float(invoice.tax)
+                if invoice.tax is not None
+                else None
+            ),
+
+            "total": (
+                float(invoice.total)
+                if invoice.total is not None
+                else None
+            ),
+
+            "currency": invoice.currency,
+            "line_items": invoice.line_items
+        }
+
+        validation_result = validate_invoice(invoice_data)
+
+        existing_invoices = db.query(Invoice).filter(
+            Invoice.document_id != document_id
+        ).all()
+
+        previous_invoice_data = [
+            {
+                "document_id": item.document_id,
+                "invoice_number": item.invoice_number,
+                "supplier": item.supplier
+            }
+            for item in existing_invoices
+        ]
+
+        duplicate_result = check_duplicate_invoice(
+            invoice_data,
+            previous_invoice_data
+        )
+
+        invoice.is_duplicate = duplicate_result["is_duplicate"]
+        invoice.duplicate_of = duplicate_result["duplicate_of"]
+
+        invoice.validation_errors = validation_result["errors"]
+        invoice.validation_warnings = validation_result["warnings"]
+
+        if validation_result["errors"]:
+            invoice.validation_status = "failed"
+
+        elif (
+            validation_result["warnings"]
+            or duplicate_result["is_duplicate"]
+        ):
+            invoice.validation_status = "review_required"
+
+        else:
+            invoice.validation_status = "passed"
+
+        db.commit()
+        db.refresh(invoice)
+
+        return {
+            "message": "Invoice corrected and revalidated successfully.",
+            "document_id": document_id,
+            "updated_fields": list(updates.keys()),
+
+            "invoice": invoice_data,
+
+            "validation": {
+                "status": invoice.validation_status,
+                "errors": invoice.validation_errors,
+                "warnings": invoice.validation_warnings
+            },
+
+            "duplicate_check": {
+                "is_duplicate": invoice.is_duplicate,
+                "duplicate_of": invoice.duplicate_of
+            }
+        }
+
+    except Exception as error:
+
+        db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Invoice correction failed: {str(error)}"
+        )
+
+# ==========================================
+# 10. MANUAL REVIEW DECISION API
+# ==========================================
+
+class ReviewDecision(BaseModel):
+    decision: str = Field(
+        ...,
+        pattern="^(confirmed_duplicate|not_duplicate)$"
+    )
+    reviewer: str = Field(
+        default="Administrator",
+        min_length=1,
+        max_length=100
+    )
+    notes: Optional[str] = None
+
+
+def ensure_review_table(db: Session):
+    """Create the review history table if it does not exist."""
+
+    db.execute(text("""
+        CREATE TABLE IF NOT EXISTS invoice_reviews (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            document_id VARCHAR(100) NOT NULL UNIQUE,
+            decision VARCHAR(50) NOT NULL,
+            reviewer VARCHAR(100) NOT NULL,
+            notes TEXT,
+            reviewed_at DATETIME NOT NULL
+        )
+    """))
+    db.commit()
+
+
+@router.post("/invoices/{document_id}/review")
+def save_review_decision(
+    document_id: str,
+    review: ReviewDecision,
+    db: Session = Depends(get_db)
+):
+    document = db.query(Document).filter(
+        Document.document_id == document_id
+    ).first()
+
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found."
+        )
+
+    invoice = db.query(Invoice).filter(
+        Invoice.document_id == document_id
+    ).first()
+
+    if invoice is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Invoice has not been processed."
+        )
+
+    ensure_review_table(db)
+
+    reviewed_at = datetime.now(timezone.utc).isoformat()
+
+    try:
+        db.execute(
+            text("""
+                INSERT INTO invoice_reviews (
+                    document_id,
+                    decision,
+                    reviewer,
+                    notes,
+                    reviewed_at
+                )
+                VALUES (
+                    :document_id,
+                    :decision,
+                    :reviewer,
+                    :notes,
+                    :reviewed_at
+                )
+                ON CONFLICT(document_id)
+                DO UPDATE SET
+                    decision = excluded.decision,
+                    reviewer = excluded.reviewer,
+                    notes = excluded.notes,
+                    reviewed_at = excluded.reviewed_at
+            """),
+            {
+                "document_id": document_id,
+                "decision": review.decision,
+                "reviewer": review.reviewer,
+                "notes": review.notes,
+                "reviewed_at": reviewed_at
+            }
+        )
+
+        db.commit()
+
+        return {
+            "message": "Review decision saved successfully.",
+            "document_id": document_id,
+            "decision": review.decision,
+            "reviewer": review.reviewer,
+            "reviewed_at": reviewed_at
+        }
+
+    except Exception as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not save review decision: {str(error)}"
+        )
+
+
+@router.get("/invoice-reviews")
+def get_review_decisions(
+    db: Session = Depends(get_db)
+):
+    ensure_review_table(db)
+
+    rows = db.execute(
+        text("""
+            SELECT
+                document_id,
+                decision,
+                reviewer,
+                notes,
+                reviewed_at
+            FROM invoice_reviews
+            ORDER BY reviewed_at DESC
+        """)
+    ).mappings().all()
+
+    return {
+        "total_reviews": len(rows),
+        "reviews": [dict(row) for row in rows]
+    }

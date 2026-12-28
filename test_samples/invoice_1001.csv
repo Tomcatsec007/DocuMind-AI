@@ -1,0 +1,2 @@
+invoice_number,invoice_date,supplier,customer,description,quantity,unit_price,subtotal,tax,total,currency
+INV-1001,2026-12-20,ABC Supplies Ltd,Care Guide,Office Paper,10,100,1000,150,1150,BDT

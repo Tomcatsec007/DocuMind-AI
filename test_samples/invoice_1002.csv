@@ -1,0 +1,2 @@
+invoice_number,invoice_date,supplier,customer,description,quantity,unit_price,subtotal,tax,total,currency
+INV-1002,2026-12-21,Tech World Ltd,Care Guide,Computer Mouse,5,500,2500,375,2875,BDT
