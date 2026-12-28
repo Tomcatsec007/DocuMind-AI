@@ -1,188 +1,405 @@
 # DocuMind AI
-## AI-Powered Document Intelligence and Financial Verification
+### Intelligent Document Processing and Financial Verification Platform
 
-DocuMind AI is a full-stack assessment prototype for ingesting invoice documents, extracting structured information, validating financial values, detecting possible duplicates, and supporting human review. It includes a React/Vite frontend, FastAPI backend, SQLite persistence, OCR, deterministic parsers, and an optional local Ollama model integration. No cloud AI API key is required.
+DocuMind AI is a full-stack document processing and financial verification platform designed to automate invoice ingestion, structured data extraction, financial validation, duplicate detection, and human review.
 
-> **Implementation transparency:** CSV and Excel files use structured parsers. PDF and image files use digital-text extraction/OCR followed by an optional local Ollama model. If Ollama or its model is unavailable, the system explicitly falls back to deterministic parsing and records `rules_fallback` as the extraction method. Local semantic search requires the Ollama embedding model; it returns a clear service error rather than pretending keyword matching is semantic search.
+The platform combines a React frontend, FastAPI backend, SQLite database, OCR technology, deterministic extraction pipelines, and optional local Large Language Model (LLM) integration.
 
-## Features
+It aims to reduce manual invoice processing effort while improving data consistency, financial verification, and document traceability.
 
-### Document ingestion and extraction
-- Multi-file upload for PDF, JPG/JPEG, PNG, TIFF, XLSX, XLS and CSV (20 MB per-file limit).
-- Digital PDF text extraction and page-by-page OCR fallback for scanned or mixed PDFs.
-- OCR for image files and multi-frame TIFF files using Tesseract.
-- CSV and Excel parsing, including multiple line-item rows for a single invoice.
-- Excel workbook parsing across non-empty worksheets when they refer to the same invoice.
-- Clear errors for corrupt/empty files and unsupported or ambiguous multi-invoice workbooks.
-- Missing invoice fields remain null; extraction does not invent values.
-- CSV/Excel multi-row and multi-sheet files combine line items for one invoice; multiple distinct invoice numbers in a single file are rejected.
+---
 
-### Invoice verification and review
-- Extract invoice number/date, supplier/customer, subtotal, tax, total, currency and available line items.
-- Financial arithmetic validation and required-field checks.
-- Duplicate detection using normalized invoice number and supplier.
-- Manual correction followed by revalidation.
-- Duplicate review decisions and processing event history.
+## Key Features
 
-### Search
-- Keyword search by invoice number, supplier and customer.
-- Optional local semantic search using Ollama embeddings (`nomic-embed-text`). This is available only when Ollama and the embedding model are running.
+### 1. Document Ingestion and Extraction
+- Upload invoice documents through the web interface.
+- Support for PDF, PNG, JPG/JPEG, TIFF, CSV, XLSX, and XLS files.
+- Extract text from digital PDFs.
+- Apply OCR to scanned PDFs and images using Tesseract.
+- Process multi-page and mixed-content PDF documents.
+- Extract structured invoice information from CSV and Excel files.
+- Handle multiple line items and supported multi-sheet workbooks.
+- Detect unsupported, empty, or corrupted documents.
 
-### Backend and frontend
-- FastAPI REST API with OpenAPI/Swagger documentation.
-- Synchronous processing and FastAPI background-task processing/retry.
-- SQLite document, invoice, extracted-text, processing-error and processing-event persistence.
-- React dashboard, multi-file upload, invoice results, correction, review and search interface.
+### 2. Financial Verification
+- Extract invoice numbers, dates, suppliers, customers, and currencies.
+- Extract subtotal, tax, total, and available line-item information.
+- Validate financial calculations.
+- Identify missing required fields.
+- Detect potential duplicate invoices.
+- Flag inconsistencies for human verification.
 
-## Technology
-- Frontend: React, Vite, JavaScript
-- Backend: Python, FastAPI, SQLAlchemy
-- Database: SQLite
-- Data extraction: pandas, openpyxl, xlrd, PyMuPDF
-- OCR: Tesseract, pytesseract, Pillow
-- Optional local AI: Ollama (Qwen 2.5 1.5B for extraction; nomic-embed-text for embeddings)
-- Testing: pytest, FastAPI TestClient, httpx
+### 3. Human Review and Correction
+- Review extracted invoice information.
+- Correct inaccurate or incomplete fields.
+- Save manual corrections.
+- Revalidate corrected invoice information.
+- Review duplicate detection results.
+- Maintain document processing event history.
 
-## Project structure
+### 4. Invoice Search
+- Search invoices using invoice numbers.
+- Search by supplier and customer information.
+- Optional semantic search using local Ollama embeddings.
+- Return a clear service error when the required embedding service is unavailable.
+
+### 5. Optional Local AI Integration
+DocuMind AI supports optional local LLM integration through Ollama.
+
+Configured models:
+- Qwen 2.5 1.5B — optional invoice field extraction.
+- nomic-embed-text — optional semantic search embeddings.
+
+The application does not require an external cloud AI API.
+
+When Ollama is unavailable, PDF/image extraction falls back to deterministic parsing. CSV and Excel extraction use structured parsing pipelines independently of Ollama.
+
+---
+
+## Current Demonstration Configuration
+
+The application is currently demonstrated without Ollama because the development machine has insufficient available disk space for the optional model runtime.
+
+The following capabilities have been demonstrated without Ollama:
+
+- CSV and Excel extraction
+- PDF and OCR-based extraction
+- Financial validation
+- Duplicate detection
+- Manual review and correction
+- Invoice keyword search
+
+LLM-assisted extraction and embedding-based semantic search are optional integrations and have not been demonstrated in the current environment.
+
+This distinction is intentional: the project separates deterministic processing from optional generative AI functionality.
+
+---
+
+## System Architecture
+
+```text
+                 React Frontend
+                       |
+                       |
+                  REST API
+                       |
+                 FastAPI Backend
+                       |
+          +------------+------------+
+          |            |            |
+      Document      Extraction    Validation
+      Processing     Pipeline      Engine
+          |            |            |
+          |       +----+----+       |
+          |       |         |       |
+          |     OCR      Structured |
+          |   Extraction  Parsing   |
+          |       |         |       |
+          |       +----+----+       |
+          |            |            |
+          +------------+------------+
+                       |
+                Optional Ollama
+                 Local AI Layer
+                       |
+                 SQLite Database
+                       |
+                Human Review
+```
+
+### Processing Workflow
+
+1. A user uploads an invoice document.
+2. The backend stores the document and its metadata.
+3. The appropriate extraction pipeline processes the uploaded file.
+4. Extracted information is structured into invoice fields.
+5. Financial validation checks the extracted information.
+6. Duplicate detection identifies potential duplicate invoices.
+7. Processing results and relevant events are stored.
+8. Users can review and correct extracted information through the frontend.
+
+---
+
+## Technology Stack
+
+| Component | Technologies |
+|---|---|
+| Frontend | React, Vite, JavaScript |
+| Backend | Python, FastAPI |
+| Database | SQLite, SQLAlchemy |
+| Data Processing | Pandas, OpenPyXL, xlrd |
+| PDF Processing | PyMuPDF |
+| OCR | Tesseract, Pytesseract, Pillow |
+| Optional AI | Ollama, Qwen 2.5, nomic-embed-text |
+| API Documentation | OpenAPI, Swagger |
+| Testing | Pytest, FastAPI TestClient |
+
+---
+
+## Project Structure
 
 ```text
 DocuMind-AI/
+│
 ├── backend/
-│   ├── ai/                 # Local Ollama extraction and embeddings
-│   ├── extractors/         # CSV, Excel, PDF and OCR pipelines
-│   ├── validators/         # Financial and duplicate validation
-│   ├── main.py
-│   ├── models.py
+│   ├── ai/
+│   │   ├── extraction.py
+│   │   └── local_ollama.py
+│   │
+│   ├── extractors/
+│   │   ├── csv_extractor.py
+│   │   ├── excel_extractor.py
+│   │   ├── ocr_extractor.py
+│   │   ├── pdf_extractor.py
+│   │   └── pdf_invoice_parser.py
+│   │
+│   ├── validators/
+│   │   ├── financial_validator.py
+│   │   └── duplicate_validator.py
+│   │
 │   ├── database.py
+│   ├── models.py
+│   ├── main.py
 │   ├── upload.py
 │   └── processing.py
-├── frontend/               # React/Vite application
-├── evaluation/             # Labeled sample set and benchmark runner/results
-├── tests/                  # Automated tests
-├── test_samples/           # Synthetic assessment fixtures
-├── .env.example
-├── requirements.txt
-├── README.md
+│
+├── frontend/
+│   └── src/
+│       ├── App.jsx
+│       └── services/
+│           └── api.js
+│
+├── evaluation/
+│   ├── labeled_invoices.json
+│   ├── benchmark_results.json
+│   └── run_benchmark.py
+│
+├── tests/
+│   ├── test_api.py
+│   ├── test_extractors.py
+│   ├── test_local_ai.py
+│   └── test_ocr.py
+│
+├── test_samples/
+│
+├── storage/
+│
+├── AI_DISCLOSURE.md
 ├── ARCHITECTURE.md
 ├── DATABASE_SCHEMA.md
 ├── EVALUATION_REPORT.md
-├── AI_DISCLOSURE.md
-└── PROMPTS.md
+├── PROMPTS.md
+├── requirements.txt
+├── pytest.ini
+└── README.md
 ```
 
-## Requirements
-- Python 3.10 or newer (tested here with Python 3.13).
-- Node.js 22.18+ recommended for the current frontend toolchain.
-- Tesseract OCR installed and available on PATH. On Windows, the common installer location is `C:\Program Files\Tesseract-OCR\tesseract.exe`.
-- Ollama is optional. Without it, parser/OCR fallback remains available.
+---
 
-## Windows setup
+## Installation and Setup
 
-### 1. Clone and create the Python environment
+### Prerequisites
+
+- Python 3.10 or newer
+- Node.js 22.18 or newer
+- npm
+- Tesseract OCR
+
+Ollama is optional.
+
+### 1. Clone the Repository
+
+```bash
+git clone https://github.com/Tomcatsec007/DocuMind-AI.git
+
+cd DocuMind-AI
+```
+
+### 2. Set Up the Backend
+
+Create a Python virtual environment:
 
 ```powershell
-git clone https://github.com/Tomcatsec007/DocuMind-AI.git
-cd DocuMind-AI
 python -m venv .venv
+```
+
+Activate it:
+
+```powershell
 .\.venv\Scripts\Activate.ps1
+```
+
+Install dependencies:
+
+```powershell
 pip install -r requirements.txt
+```
+
+### 3. Configure Environment Variables
+
+Create a local environment file:
+
+```powershell
 Copy-Item .env.example .env
 ```
 
-### 2. Install and configure Tesseract
+The default configuration supports optional Ollama integration and deterministic fallback processing.
 
-Install Tesseract OCR for Windows and confirm:
+Ollama is not required for the core application.
+
+### 4. Install Tesseract OCR
+
+Install Tesseract OCR and ensure it is available through the system PATH.
+
+Verify the installation:
 
 ```powershell
 tesseract --version
 ```
 
-If it is not on PATH, set `TESSERACT_CMD` in `.env` to the full executable path.
+### 5. Start the Backend
 
-### 3. Optional: enable local LLM extraction and semantic search
-
-Install Ollama from https://ollama.com/download/windows, then run:
-
-```powershell
-ollama pull qwen2.5:1.5b
-ollama pull nomic-embed-text
-```
-
-Keep Ollama running. The defaults are configured in `.env.example`. On an 8 GB RAM machine, local inference can be slow; close memory-heavy applications. The application still processes supported documents with its deterministic fallback if Ollama is unavailable.
-
-### 4. Start the backend
-
-From the project root, with `.venv` active:
+From the project root:
 
 ```powershell
 python -m uvicorn backend.main:app --host 127.0.0.1 --port 8001 --reload
 ```
 
-- API: http://127.0.0.1:8001
-- Swagger: http://127.0.0.1:8001/docs
-- Health: http://127.0.0.1:8001/health
+Backend:
 
-### 5. Start the frontend
+http://127.0.0.1:8001
 
-Open a second PowerShell terminal:
+Swagger documentation:
+
+http://127.0.0.1:8001/docs
+
+Health check:
+
+http://127.0.0.1:8001/health
+
+### 6. Set Up the Frontend
+
+Open another terminal:
 
 ```powershell
 cd frontend
+```
+
+Install dependencies:
+
+```powershell
 npm ci
+```
+
+Start the development server:
+
+```powershell
 npm run dev
 ```
 
-Open the Vite URL shown in the terminal (normally http://localhost:5173).
+Open the URL displayed in the terminal, normally:
 
-## API overview
+http://localhost:5173/
 
-| Method | Endpoint | Purpose |
+---
+
+## API Endpoints
+
+| Method | Endpoint | Description |
 |---|---|---|
-| POST | `/documents/upload` | Upload one or more documents |
-| GET | `/documents` | List documents and dashboard statistics |
-| GET | `/documents/{document_id}` | Retrieve document metadata |
-| POST | `/documents/{document_id}/process` | Process synchronously |
+| POST | `/documents/upload` | Upload documents |
+| GET | `/documents` | List documents |
+| GET | `/documents/{document_id}` | Retrieve document details |
+| POST | `/documents/{document_id}/process` | Process a document |
 | POST | `/documents/{document_id}/process-async` | Schedule background processing |
-| POST | `/documents/{document_id}/retry` | Retry eligible failed processing |
-| GET | `/documents/{document_id}/result` | Retrieve extraction and validation result |
-| GET | `/documents/{document_id}/events` | Retrieve processing event history |
-| GET | `/invoices/search` | Keyword search |
-| GET | `/invoices/search/semantic` | Local embedding semantic search (Ollama required) |
-| PATCH | `/invoices/{document_id}/correct` | Correct invoice fields and revalidate |
-| POST | `/invoices/{document_id}/review` | Save duplicate review decision |
-| GET | `/invoice-reviews` | Retrieve saved review decisions |
+| POST | `/documents/{document_id}/retry` | Retry document processing |
+| GET | `/documents/{document_id}/result` | Retrieve extraction results |
+| GET | `/documents/{document_id}/events` | Retrieve processing events |
+| GET | `/invoices/search` | Search invoices |
+| GET | `/invoices/search/semantic` | Optional semantic search |
+| PATCH | `/invoices/{document_id}/correct` | Correct invoice information |
+| POST | `/invoices/{document_id}/review` | Save review decisions |
+| GET | `/invoice-reviews` | Retrieve review decisions |
 
-Use `/docs` for the authoritative schemas and response details.
+For complete request and response schemas, use the Swagger documentation.
 
-## Testing and evaluation
+---
 
-Run automated tests from the project root:
+## Testing
+
+Run the automated test suite from the project root:
 
 ```powershell
-pytest -q
+python -m pytest -q
 ```
 
-Run the labeled sample benchmark:
+The current development environment has successfully completed:
+
+```text
+19 passed
+```
+
+The test suite covers backend API functionality, extraction pipelines, OCR processing, and local AI integration behavior.
+
+### Evaluation Benchmark
+
+Run the labeled sample evaluation:
 
 ```powershell
 python evaluation/run_benchmark.py
 ```
 
-The benchmark rewrites `evaluation/benchmark_results.json`. It evaluates only the six labeled sample files included with this assessment project. Results are not a claim of production accuracy or 1,000-page scalability. See `EVALUATION_REPORT.md` for measured results and limitations.
+The benchmark evaluates the six synthetic invoice samples included in the repository.
 
-## Storage and configuration
-- SQLite database: `storage/documind.db`
-- Uploaded files: `storage/uploads/`
-- Local settings: `.env` (ignored by Git)
-- Never commit API keys, local databases, real customer documents or personal data.
+Results are stored in:
 
-## Known limitations and production considerations
-- One uploaded CSV/Excel workbook is expected to represent one invoice. Multiple line rows and worksheets are combined only when they identify the same invoice; multiple distinct invoice numbers are rejected rather than merged.
-- Ollama extraction and embeddings require the configured local models to be installed. If not available, PDF/image extraction uses deterministic rules; semantic search returns HTTP 503.
-- Semantic search currently calculates embeddings at query time for a bounded set of recent records. A production deployment should persist vectors in a vector index and use batch embedding updates.
-- FastAPI `BackgroundTasks` is suitable for this prototype but is not a durable distributed job queue. A production deployment should use a persistent worker system (for example Celery/RQ) with retries and monitoring.
-- The benchmark is small and synthetic. It does not establish generalization to unseen invoice layouts, poor scans, 1,000-page throughput, or concurrent production traffic.
-- Authentication/authorization, malware scanning, encrypted object storage, immutable audit logs, rate limiting and deployment hardening are not implemented. Do not deploy with confidential documents without these controls.
+```text
+evaluation/benchmark_results.json
+```
 
-## AI/tool-use disclosure
-See `AI_DISCLOSURE.md` and `PROMPTS.md`. The application can use local Ollama inference for PDF/image extraction and local embeddings for semantic search. Structured CSV/Excel extraction and financial validation are deterministic. AI-assisted development tools were used during implementation; the disclosure describes this accurately.
+The sample evaluation is intended to provide a reproducible development check. It does not establish production-level accuracy, generalization to unseen invoice layouts, or scalability to 1,000 PDF pages.
+
+---
+
+## AI and Development Disclosure
+
+AI-assisted development tools were used to support architecture discussions, code review, implementation, debugging, test creation, and documentation preparation.
+
+Runtime AI functionality is optional and separate from deterministic extraction and financial validation.
+
+For additional details, see:
+
+- `AI_DISCLOSURE.md`
+- `PROMPTS.md`
+
+---
+
+## Limitations and Future Improvements
+
+The current implementation is an assessment prototype rather than a production-hardened financial processing system.
+
+Potential future improvements include:
+
+- Persistent vector storage for semantic search.
+- Background processing through a durable distributed job queue.
+- Improved extraction generalization across diverse invoice layouts.
+- Large-scale PDF processing and performance evaluation.
+- Authentication and role-based authorization.
+- Encrypted document storage.
+- Malware scanning and secure file handling.
+- Immutable audit logging.
+- Monitoring, observability, and deployment hardening.
+
+---
+
+## Repository
+
+**GitHub:** https://github.com/Tomcatsec007/DocuMind-AI
+
+---
+
+## Project Goal
+
+DocuMind AI demonstrates an end-to-end approach to intelligent document processing by combining structured extraction, OCR, financial verification, duplicate detection, human-in-the-loop correction, and optional local AI integration.
+
+The project emphasizes reliable data processing, transparent AI usage, and human oversight in financial document workflows.
